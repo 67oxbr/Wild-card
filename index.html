@@ -5,11 +5,6 @@
 <title>Corra, Marcador! Online</title>
 <meta name="claude:search" content="Jogo de terror 3D multiplayer cooperativo, jogado deitado no celular ou no computador. Vários jogadores fogem juntos de uma Wild Card assustadora, pegam um machado para quebrar as tábuas da porta, uma pistola para nocautear a Wild Card por 5 segundos e uma chave branca para abrir a saída. Tem um NPC amigo que dá dicas. Parecido com jogos de fuga cooperativa estilo Slender.">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<link rel="manifest" href="manifest.webmanifest">
-<meta name="theme-color" content="#07070b">
-<meta name="mobile-web-app-capable" content="yes">
-<link rel="icon" href="icon-192.png">
-<link rel="apple-touch-icon" href="icon-192.png">
 <style>
 :root{--bg:#07070b;--fg:#eee;--accent:#e33;--panel:rgba(5,5,10,.88);box-sizing:border-box}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#07070b;--fg:#eee;--panel:rgba(5,5,10,.88)}}
@@ -165,6 +160,17 @@ function hashPw(salt,user,pass){let x=sha256(salt+':'+String(user).toLowerCase()
 const userOk=n=>typeof n==='string'&&/^[A-Za-z0-9_]{3,16}$/.test(n);
 const srvName=n=>String(n==null?'':n).replace(/[^A-Za-z0-9À-ÿ _-]/g,'').replace(/\s+/g,' ').trim().slice(0,24);
 const loc={};let mode='solo',myNet='me',roomCode='',roomType='public',roomName='',roomPw='',netMsg='',remote={},remoteT={},peer=null,conns={},admins={},hostConn=null,hostT=0,peerSeq=0,tk=0;
+let lastNetErr='';
+const isNet=e=>!!e&&['network','socket-error','socket-closed','server-error','disconnected'].includes(e.type);
+function peerErrMsg(e){
+  const t=e&&e.type;
+  if(isNet(e)){let inC=false;try{inC=window.top!==window.self||/claude\.(ai|com)|claudeusercontent/.test(location.hostname)}catch(x){inC=true}
+    if(typeof navigator!=='undefined'&&navigator.onLine===false)return 'Sem internet. Conecte-se e tente de novo.';
+    return 'Não consegui falar com o servidor de conexão (PeerJS). '+(inC?'Parece que o jogo está aberto dentro do Claude: abra o link do GitHub no navegador (Chrome). ':'')+'Confira a internet, desligue VPN ou bloqueador de anúncios e tente de novo.'}
+  if(t==='webrtc')return 'A conexão direta entre os aparelhos falhou. Sua rede pode estar bloqueando: tente outro Wi-Fi ou dados móveis.';
+  if(t==='browser-incompatible')return 'Este navegador não suporta o multiplayer. Use o Chrome.';
+  if(t==='ssl-unavailable')return 'O multiplayer precisa de uma conexão segura (https).';
+  return 'Erro de conexão: '+t}
 const MAXP=8,DENY={login:'Faça login para entrar.',senha:'Senha incorreta.',nome:'Já existe um jogador com esse nome neste servidor.',cheio:'Servidor cheio.'};
 const NET={
   peers(){const all={};if(mode!=='solo')for(const k in remote)all[k]=remote[k];all[myNet]=loc;
@@ -226,7 +232,7 @@ setInterval(()=>{
     if(started&&hostT&&now-hostT>8000)lostHost('Conexão com o anfitrião perdida. Continuando em modo solo.');
     else{try{hostConn.send({t:'p',d:loc})}catch(e){}}}
 },50);
-function mkRoom(type,name,pw){
+function mkRoom(type,name,pw,tries){
   if(!acct){netMsg='Faça login para criar um servidor.';return}
   tryLandscape();mode='host';myNet='0host';remote={};remoteT={};conns={};admins={};resetNetState(true);
   roomType=type==='private'?'private':'public';roomName=srvName(name)||('Servidor de '+acct.name).slice(0,24);
@@ -234,7 +240,9 @@ function mkRoom(type,name,pw){
   roomPw=roomType==='private'?hashPw('corra-room-v1',roomCode,pw||''):'';peerNames['0host']=acct.name;
   peer=new Peer('corra-'+roomCode);
   peer.on('open',()=>{netMsg='Servidor '+roomCode;startGame();dirReg()});
-  peer.on('error',e=>{if(e.type==='unavailable-id'){try{peer.destroy()}catch(x){}mkRoom(type,name,pw)}else{netMsg='Erro de conexão: '+e.type;if(!started){mode='solo';myNet='me';roomCode=''}}});
+  peer.on('error',e=>{if(e.type==='unavailable-id'){try{peer.destroy()}catch(x){}mkRoom(type,name,pw,tries)}
+    else if(isNet(e)&&!started&&(tries||0)<2){try{peer.destroy()}catch(x){}netMsg='Sem resposta do servidor de conexão. Tentando de novo...';setTimeout(()=>mkRoom(type,name,pw,(tries||0)+1),1500)}
+    else{netMsg=peerErrMsg(e);if(!started){mode='solo';myNet='me';roomCode=''}}});
   peer.on('connection',c=>{
     const id='p'+(++peerSeq)+Math.random().toString(36).slice(2,5);let ok=0;
     const deny=why=>{try{c.send({t:'deny',why})}catch(e){}setTimeout(()=>{try{c.close()}catch(e){}},300)};
@@ -251,7 +259,7 @@ function mkRoom(type,name,pw){
       else if(m.t==='c'&&ok===2){adminCmd(m)}});
     c.on('close',()=>{if(ok===1&&conns[id]===c){delete conns[id];delete remote[id];delete remoteT[id];delete peerNames[id]}if(ok===2)delete admins[id]});c.on('error',()=>{})});
 }
-function joinRoom(code,pw){
+function joinRoom(code,pw,tries){
   if(!acct){netMsg='Faça login para entrar em um servidor.';return}
   code=(code||'').trim().toUpperCase().replace(/[^A-Z0-9]/g,'');if(code.length!==4){netMsg='Digite o código de 4 letras do servidor.';return}
   tryLandscape();mode='client';myNet='pending';roomCode=code;remote={};hostT=0;resetNetState(true);netMsg='Conectando...';
@@ -270,7 +278,9 @@ function joinRoom(code,pw){
       else if(m.t==='closed')lostHost('O servidor foi fechado.')});
     hostConn.on('close',()=>{if(started)lostHost();else if(!denied)fail('Conexão encerrada.')});
   });
-  peer.on('error',e=>fail(e.type==='peer-unavailable'?'Servidor não encontrado.':'Erro de conexão: '+e.type));
+  peer.on('error',e=>{if(e.type==='peer-unavailable'){fail('Servidor não encontrado.');return}
+    if(isNet(e)&&!started&&(tries||0)<2){try{peer.destroy()}catch(x){}netMsg='Sem resposta do servidor de conexão. Tentando de novo...';setTimeout(()=>joinRoom(code,pw,(tries||0)+1),1500);return}
+    fail(peerErrMsg(e))});
 }
 // ---- lista de servidores públicos (um jogador faz o papel de "diretório")
 const DIR_ID='corra-lobby-v1';
@@ -284,11 +294,11 @@ function dirHandle(c){c.on('data',m=>{if(!m||typeof m!=='object')return;
 function dirEnsure(cb){
   if(dirIsMe||(dirConn&&dirConn.open))return cb(true);
   dirQ.push(cb);if(dirBusy)return;dirBusy=true;
-  const done=ok=>{dirBusy=false;const q=dirQ;dirQ=[];q.forEach(f=>f(ok))};
+  const done=ok=>{dirBusy=false;if(ok)lastNetErr='';const q=dirQ;dirQ=[];q.forEach(f=>f(ok))};
   const once=f=>{let d=false;return(...a)=>{if(!d){d=true;f(...a)}}};
   const claim=()=>{try{dirPeer&&dirPeer.destroy()}catch(e){}dirPeer=new Peer(DIR_ID);
     dirPeer.on('open',()=>{dirIsMe=true;dirPeer.on('connection',dirHandle);done(true)});
-    dirPeer.on('error',e=>{if(e.type==='unavailable-id')connect(false);else done(false)})};
+    dirPeer.on('error',e=>{if(isNet(e))lastNetErr=peerErrMsg(e);if(e.type==='unavailable-id')connect(false);else done(false)})};
   const connect=mayClaim=>{try{dirPeer&&dirPeer.destroy()}catch(e){}dirPeer=new Peer();
     const next=once(ok=>{if(ok)done(true);else if(mayClaim)claim();else done(false)});
     dirPeer.on('open',()=>{const c=dirPeer.connect(DIR_ID,{serialization:'json'});
@@ -296,7 +306,7 @@ function dirEnsure(cb){
       c.on('open',()=>{clearTimeout(to);dirConn=c;next(true)});
       c.on('data',m=>{if(m&&m.t==='servers'&&dirWait){const w=dirWait;dirWait=null;w(cleanServers(m.list))}});
       c.on('close',()=>{if(dirConn===c)dirConn=null});c.on('error',()=>{})});
-    dirPeer.on('error',e=>{if(e.type==='peer-unavailable')next(false);else if(!dirIsMe)next(false)})};
+    dirPeer.on('error',e=>{if(isNet(e))lastNetErr=peerErrMsg(e);if(e.type==='peer-unavailable')next(false);else if(!dirIsMe)next(false)})};
   connect(true)}
 function dirReg(){if(mode!=='host'||!roomCode)return;
   dirEnsure(ok=>{if(!ok||mode!=='host')return;const e={t:'reg',code:roomCode,name:roomName,type:roomType==='private'?'priv':'pub',n:1+Object.keys(conns).length};
@@ -325,7 +335,7 @@ function admConnect(code){
       else if(m.t==='a'&&admData){admData.pl=cleanPl(m.pl);admData.s=m.s|0;admView()}
       else if(m.t==='closed'||m.t==='kicked'||m.t==='deny'){admMsg('Servidor encerrado ou recusou a conexão.');admDisc()}});
     c.on('close',()=>{if(admConn===c){admMsg('Desconectado do servidor.');admDisc()}})});
-  pr.on('error',e=>{admMsg(e.type==='peer-unavailable'?'Servidor não encontrado.':'Erro: '+e.type);admDisc()})}
+  pr.on('error',e=>{admMsg(e.type==='peer-unavailable'?'Servidor não encontrado.':peerErrMsg(e));admDisc()})}
 function admCmd(c,id){if(admConn&&admConn.open){try{admConn.send({t:'c',c,id})}catch(e){}}}
 // ---- interface
 const show=(id,v)=>{const e=$(id);if(e)e.style.display=v?'flex':'none'};
@@ -336,7 +346,7 @@ function refreshAcc(){if(!$('accname'))return;setTxt('accname',acct?('👤 '+acc
 function needLogin(next){if(acct)next();else{afterLogin=next;setTxt('accmsg','');show('acc',1)}}
 function rowBtn(text,label,fn){const d=document.createElement('div'),s=document.createElement('span'),b=document.createElement('button');s.textContent=text;b.textContent=label;b.onclick=fn;d.append(s,b);d.style.cssText='display:flex;gap:8px;justify-content:space-between;align-items:center;padding:4px 8px;background:#1b1b22;border-radius:8px;margin-top:3px;font-size:14px';return d}
 function renderServers(box,list,label,fn){if(!box)return;box.textContent='';
-  if(!list){box.textContent='Não foi possível buscar os servidores. Toque em Atualizar.';return}
+  if(!list){box.textContent=lastNetErr||'Não foi possível buscar os servidores. Toque em Atualizar.';return}
   if(!list.length){box.textContent='Nenhum servidor por enquanto.';return}
   list.forEach(e=>box.appendChild(rowBtn((e.type==='priv'?'🔒 ':'🌐 ')+e.name+' · '+e.code+' · '+e.n+'/'+e.max,label,()=>fn(e))))}
 function loadPub(){const b=$('jlist');if(b)b.textContent='Buscando servidores...';fetchServers(false,l=>renderServers($('jlist'),l,'Entrar',e=>joinRoom(e.code,'')))}
@@ -1021,6 +1031,5 @@ function loop(){
 }
 loop();
 </script>
-<script>if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{}))</script>
 </body>
 </html>
